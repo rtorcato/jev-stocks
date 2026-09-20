@@ -1,36 +1,46 @@
 /**
- * Tiny server-side store: settings + watchlist in one JSON file.
+ * Server-side store: user preferences and the watchlist, in one JSON file.
  *
  * Deliberately file-based rather than a database - this is a single-user
  * desktop-style app, and a file keeps it dependency-free and easy to inspect.
- * API keys never leave the server: only presence flags are sent to the browser.
+ *
+ * Secrets are NOT here. API keys come from the environment only, are never
+ * written to disk, and never cross the wire: the browser is told whether a key
+ * is present, never what it is. That keeps `.data/` free of anything sensitive
+ * and leaves exactly one place to look for a credential.
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { getENV } from '@rtorcato/js-common/env'
 import { safeJsonParse } from '@rtorcato/js-common/json'
-import { dirname, join } from 'node:path'
-import type { AppSettings, Horizon, ProviderId, PublicSettings } from '#/lib/types'
+import type {
+	AppSettings,
+	Horizon,
+	ProviderId,
+	PublicSettings,
+	StoredPreferences,
+} from '#/lib/types'
 import { HORIZONS, PROVIDER_IDS } from '#/lib/types'
 
 const DATA_FILE = join(process.cwd(), '.data', 'jevstocks.json')
 
 interface StoredState {
-	settings: Partial<AppSettings>
+	settings: Partial<StoredPreferences>
 	watchlist: string[]
 }
 
 const DEFAULT_WATCHLIST = ['AAPL', 'MSFT', 'NVDA', 'SPY']
 
-const DEFAULTS: AppSettings = {
+const DEFAULTS: StoredPreferences = {
 	provider: 'yahoo',
-	alphaVantageKey: '',
-	finnhubKey: '',
-	typesafeKey: '',
 	defaultHorizon: 5,
 	jevEnabled: true,
 	offlineDemo: false,
 }
+
+/** Keys that older builds persisted into the JSON file. */
+const LEGACY_SECRET_KEYS = ['typesafeKey', 'alphaVantageKey', 'finnhubKey'] as const
 
 let cache: StoredState | null = null
 
@@ -38,10 +48,24 @@ async function read(): Promise<StoredState> {
 	if (cache) return cache
 	const raw = await readFile(DATA_FILE, 'utf8').catch(() => null)
 	const parsed = raw ? safeJsonParse<Partial<StoredState>>(raw) : null
+	const settings: Record<string, unknown> = { ...(parsed?.settings ?? {}) }
+
+	// A file written before secrets moved to the environment may still hold
+	// them. Drop them on read so they can never be served or re-saved, and say
+	// so loudly enough that the user knows to rotate and re-add them to .env.
+	const stranded = LEGACY_SECRET_KEYS.filter((k) => settings[k])
+	if (stranded.length > 0) {
+		for (const key of LEGACY_SECRET_KEYS) delete settings[key]
+		console.warn(
+			`[jevstocks] Removed ${stranded.join(', ')} from .data/jevstocks.json - API keys now come from .env only. Move them there and rotate them, since they were previously written to disk.`
+		)
+	}
+
 	cache = {
-		settings: parsed?.settings ?? {},
+		settings: settings as Partial<StoredPreferences>,
 		watchlist: Array.isArray(parsed?.watchlist) ? parsed.watchlist : [...DEFAULT_WATCHLIST],
 	}
+	if (stranded.length > 0) await write(cache)
 	return cache
 }
 
@@ -57,61 +81,60 @@ const isProvider = (v: unknown): v is ProviderId =>
 const isHorizon = (v: unknown): v is Horizon =>
 	typeof v === 'number' && (HORIZONS as readonly number[]).includes(v)
 
-/** Full settings, with environment variables filling any blanks. */
-export async function getSettings(): Promise<AppSettings> {
+const envFlag = (name: string, fallback: boolean): boolean => {
+	const raw = getENV(name, '').trim().toLowerCase()
+	if (raw === '') return fallback
+	return raw === '1' || raw === 'true' || raw === 'yes'
+}
+
+/** The stored preferences, with environment variables supplying the defaults. */
+async function getPreferences(): Promise<StoredPreferences> {
 	const { settings } = await read()
 	const envProvider = getENV('MARKET_PROVIDER', '')
+	const envHorizon = Number(getENV('DEFAULT_HORIZON', ''))
+
 	return {
 		provider: isProvider(settings.provider)
 			? settings.provider
 			: isProvider(envProvider)
 				? envProvider
 				: DEFAULTS.provider,
-		alphaVantageKey: settings.alphaVantageKey || getENV('ALPHAVANTAGE_API_KEY', ''),
-		finnhubKey: settings.finnhubKey || getENV('FINNHUB_API_KEY', ''),
-		typesafeKey: settings.typesafeKey || getENV('TYPESAFE_API_KEY', ''),
 		defaultHorizon: isHorizon(settings.defaultHorizon)
 			? settings.defaultHorizon
-			: DEFAULTS.defaultHorizon,
-		jevEnabled: settings.jevEnabled ?? DEFAULTS.jevEnabled,
-		offlineDemo: settings.offlineDemo ?? DEFAULTS.offlineDemo,
+			: isHorizon(envHorizon)
+				? envHorizon
+				: DEFAULTS.defaultHorizon,
+		jevEnabled: settings.jevEnabled ?? envFlag('JEV_ENABLED', DEFAULTS.jevEnabled),
+		offlineDemo: settings.offlineDemo ?? envFlag('OFFLINE_DEMO', DEFAULTS.offlineDemo),
 	}
 }
 
-/** The browser-safe projection: flags, never secrets. */
-export async function getPublicSettings(): Promise<PublicSettings> {
-	const s = await getSettings()
-	const { settings } = await read()
+/** Everything the server needs, including the secrets from the environment. */
+export async function getSettings(): Promise<AppSettings> {
 	return {
-		provider: s.provider,
-		defaultHorizon: s.defaultHorizon,
-		jevEnabled: s.jevEnabled,
-		offlineDemo: s.offlineDemo,
-		hasAlphaVantageKey: s.alphaVantageKey.length > 0,
-		hasFinnhubKey: s.finnhubKey.length > 0,
-		hasTypesafeKey: s.typesafeKey.length > 0,
-		typesafeKeyFromEnv: !settings.typesafeKey && !!getENV('TYPESAFE_API_KEY', ''),
+		...(await getPreferences()),
+		alphaVantageKey: getENV('ALPHAVANTAGE_API_KEY', ''),
+		finnhubKey: getENV('FINNHUB_API_KEY', ''),
+		typesafeKey: getENV('TYPESAFE_API_KEY', ''),
 	}
 }
 
-export interface SettingsPatch {
-	provider?: ProviderId
-	defaultHorizon?: Horizon
-	jevEnabled?: boolean
-	offlineDemo?: boolean
-	/** Empty string leaves the key untouched; the literal "__clear__" removes it. */
-	alphaVantageKey?: string
-	finnhubKey?: string
-	typesafeKey?: string
+/** The browser-safe projection: preferences plus presence flags, never secrets. */
+export async function getPublicSettings(): Promise<PublicSettings> {
+	const settings = await getSettings()
+	return {
+		provider: settings.provider,
+		defaultHorizon: settings.defaultHorizon,
+		jevEnabled: settings.jevEnabled,
+		offlineDemo: settings.offlineDemo,
+		hasAlphaVantageKey: settings.alphaVantageKey.length > 0,
+		hasFinnhubKey: settings.finnhubKey.length > 0,
+		hasTypesafeKey: settings.typesafeKey.length > 0,
+	}
 }
 
-const CLEAR = '__clear__'
-
-function applyKey(current: string | undefined, next: string | undefined): string | undefined {
-	if (next === undefined || next === '') return current
-	if (next === CLEAR) return ''
-	return next
-}
+/** Only non-secret preferences are writable; there is no path to store a key. */
+export type SettingsPatch = Partial<StoredPreferences>
 
 export async function updateSettings(patch: SettingsPatch): Promise<PublicSettings> {
 	const state = await read()
@@ -120,9 +143,6 @@ export async function updateSettings(patch: SettingsPatch): Promise<PublicSettin
 	if (isHorizon(patch.defaultHorizon)) settings.defaultHorizon = patch.defaultHorizon
 	if (typeof patch.jevEnabled === 'boolean') settings.jevEnabled = patch.jevEnabled
 	if (typeof patch.offlineDemo === 'boolean') settings.offlineDemo = patch.offlineDemo
-	settings.alphaVantageKey = applyKey(settings.alphaVantageKey, patch.alphaVantageKey)
-	settings.finnhubKey = applyKey(settings.finnhubKey, patch.finnhubKey)
-	settings.typesafeKey = applyKey(settings.typesafeKey, patch.typesafeKey)
 	await write({ ...state, settings })
 	return getPublicSettings()
 }
@@ -146,9 +166,6 @@ export async function addToWatchlist(symbol: string): Promise<string[]> {
 export async function removeFromWatchlist(symbol: string): Promise<string[]> {
 	const ticker = symbol.trim().toUpperCase()
 	const state = await read()
-	await write({
-		...state,
-		watchlist: state.watchlist.filter((s) => s !== ticker),
-	})
+	await write({ ...state, watchlist: state.watchlist.filter((s) => s !== ticker) })
 	return getWatchlist()
 }

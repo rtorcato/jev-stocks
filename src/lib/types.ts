@@ -49,29 +49,33 @@ export const HORIZON_LABELS: Record<Horizon, string> = {
 	20: 'One month (20 sessions)',
 }
 
-export interface AppSettings {
+/** Preferences the user can change from the UI. Never secret; persisted to disk. */
+export interface StoredPreferences {
 	provider: ProviderId
-	/** Keys are stored server-side only and never returned to the browser. */
-	alphaVantageKey: string
-	finnhubKey: string
-	typesafeKey: string
 	defaultHorizon: Horizon
 	jevEnabled: boolean
 	/** Force deterministic simulated data - useful offline or behind a firewall. */
 	offlineDemo: boolean
 }
 
-/** What the browser is allowed to see: presence flags, never the secrets. */
-export interface PublicSettings {
-	provider: ProviderId
-	defaultHorizon: Horizon
-	jevEnabled: boolean
-	offlineDemo: boolean
+/**
+ * Everything the server needs to answer a request: the stored preferences plus
+ * the secrets, which come from the environment and are never written to disk.
+ */
+export interface AppSettings extends StoredPreferences {
+	alphaVantageKey: string
+	finnhubKey: string
+	typesafeKey: string
+}
+
+/**
+ * What the browser is allowed to see: the preferences, plus presence flags for
+ * each secret. The secrets themselves never cross the wire.
+ */
+export interface PublicSettings extends StoredPreferences {
 	hasAlphaVantageKey: boolean
 	hasFinnhubKey: boolean
 	hasTypesafeKey: boolean
-	/** True when a key came from the environment rather than the settings file. */
-	typesafeKeyFromEnv: boolean
 }
 
 // ---------------------------------------------------------------------------

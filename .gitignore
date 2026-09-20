@@ -4,6 +4,8 @@ dist
 dist-ssr
 *.local
 .env
+.env.*
+!.env.example
 .nitro
 .tanstack
 .wrangler
@@ -14,3 +16,7 @@ todos.json
 
 # Local app state: settings, API keys and saved reviews
 .data/
+
+# Scratch: issue drafts for the other @rtorcato repos
+ecosystem-issues.md
+ecosystem-issues.sh

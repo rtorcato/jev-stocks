@@ -131,8 +131,21 @@ the indicator math is proved present rather than assumed — which is exactly wh
 would otherwise hide.
 
 **It works without an API key.** Charts, indicators, the deterministic rule set and a transparent
-local heuristic all run offline; the Jev panels light up when a key is present. Keys can go in
-`.env` or in Settings — either way they are stored server-side and never sent to the browser.
+local heuristic all run offline; the Jev panels light up when a key is present.
+
+### Configuration
+
+Secrets and settings are deliberately separate:
+
+| | Where | Why |
+|---|---|---|
+| API keys | `.env` only | Read on the server, never written to disk, never sent to the browser. The Settings page shows whether each key is *present*, and gives you no way to set one — so no request can persist a credential. |
+| Preferences | `.data/jevstocks.json` | Provider, horizon and the two toggles, editable from the UI. `.env` supplies the defaults; once you change a setting in the UI, the stored value wins. |
+| Your data | `.data/` | Watchlist and saved reviews. Nothing sensitive. |
+
+`.data/` is gitignored, and so is every `.env` variant except the committed `.env.example`. If an
+older build left keys in `.data/jevstocks.json`, the server strips them on the next read and logs
+a warning — rotate those keys, since they had been written to disk.
 
 | Script | |
 |---|---|
