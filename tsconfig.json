@@ -1,0 +1,22 @@
+{
+  "extends": "@rtorcato/repo-tooling/typescript/react",
+  "compilerOptions": {
+    // Vite owns the build; these are the pieces its bundler pipeline needs on
+    // top of the shared React preset.
+    "module": "ESNext",
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "types": ["vite/client", "react", "react-dom", "vitest"],
+    // The shared preset ships ~/* and @/*; this project's own alias is #/*,
+    // which also matches the "imports" field in package.json.
+    "paths": {
+      "#/*": ["./src/*"],
+      "@/*": ["./src/*"],
+      "~/*": ["./src/*"]
+    }
+  },
+  // Tests and the Vite/Vitest configs are type-checked too - the preset's
+  // defaults leave them out because it targets published libraries.
+  "include": ["src", "tests", "vite.config.ts", "vitest.config.ts"],
+  "exclude": ["node_modules", "dist", ".tanstack"]
+}
